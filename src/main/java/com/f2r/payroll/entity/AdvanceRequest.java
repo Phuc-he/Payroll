@@ -7,7 +7,10 @@ import java.time.LocalDateTime;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 @Entity
-@Table(name = "advance_request")
+@Table(name = "advance_request", indexes = {
+    @Index(name = "idx_advance_request_emp_date", columnList = "employee_id, request_date"),
+    @Index(name = "idx_advance_request_status_date", columnList = "status, request_date")
+})
 @Getter
 @Setter
 @NoArgsConstructor

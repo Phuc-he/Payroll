@@ -50,23 +50,24 @@ const currentYear = now.getFullYear();
     if(document.getElementById(id)) document.getElementById(id).value = currentYear;
 });
 
-loadLocations();
-loadEmployees();
-
 // ==========================================
 // REFRESH ALL DATA LOGIC
 // ==========================================
 window.refreshAllData = function() {
-    loadLocations();
-    loadEmployees();
+    const isAdmin = currentUser && currentUser.roles && currentUser.roles.includes('ROLE_ADMIN');
+
+    if (isAdmin) {
+        loadLocations();
+        loadEmployees();
+    }
     loadAdvanceRequests();
     
-    // Refresh Overview
-    if (document.getElementById('overviewMonth') && document.getElementById('overviewMonth').value) {
+    // Refresh Overview (chỉ Admin mới có quyền)
+    if (isAdmin && document.getElementById('overviewMonth') && document.getElementById('overviewMonth').value) {
         document.getElementById('overviewForm').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
     }
-    // Refresh Employee list
-    if (document.getElementById('empMonth') && document.getElementById('empMonth').value) {
+    // Refresh Employee list (chỉ Admin mới có quyền)
+    if (isAdmin && document.getElementById('empMonth') && document.getElementById('empMonth').value) {
         document.getElementById('employeesForm').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
     }
     // Refresh Payroll details

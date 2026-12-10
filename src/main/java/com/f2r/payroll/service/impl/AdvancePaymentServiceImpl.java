@@ -6,9 +6,11 @@ import com.f2r.payroll.entity.Employee;
 import com.f2r.payroll.repository.AdvancePaymentRepository;
 import com.f2r.payroll.repository.EmployeeRepository;
 import com.f2r.payroll.service.AdvancePaymentService;
+import com.f2r.payroll.service.ZaloNotificationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 @RequiredArgsConstructor
@@ -16,25 +18,30 @@ public class AdvancePaymentServiceImpl implements AdvancePaymentService {
 
     private final AdvancePaymentRepository advancePaymentRepository;
     private final EmployeeRepository employeeRepository;
-    private final com.f2r.payroll.service.ZaloNotificationService zaloNotificationService;
+    private final ZaloNotificationService zaloNotificationService;
+    private final TransactionTemplate transactionTemplate;
 
     @Override
-    @Transactional
     public AdvancePayment createAdvancePayment(AdvancePaymentRequest request) {
-        Employee employee = employeeRepository.findById(request.getEmployeeId())
-                .orElseThrow(() -> new IllegalArgumentException("Employee not found"));
-        
-        AdvancePayment payment = AdvancePayment.builder()
-                .employee(employee)
-                .amount(request.getAmount())
-                .advanceDate(request.getAdvanceDate())
-                .notes(request.getNotes())
-                .build();
-                
-        AdvancePayment saved = advancePaymentRepository.save(payment);
+        // Chỉ mở transaction DB cho phần lưu dữ liệu, giải phóng connection trước khi gọi Zalo/Telegram HTTP
+        AdvancePayment saved = transactionTemplate.execute(status -> {
+            Employee employee = employeeRepository.findById(request.getEmployeeId())
+                    .orElseThrow(() -> new IllegalArgumentException("Employee not found"));
 
-        // Tự động gửi thông báo qua Zalo cho nhân viên (tự động bỏ qua Admin)
-        zaloNotificationService.sendPaymentNotification(employee, saved.getAmount(), saved.getNotes(), saved.getAdvanceDate());
+            AdvancePayment payment = AdvancePayment.builder()
+                    .employee(employee)
+                    .amount(request.getAmount())
+                    .advanceDate(request.getAdvanceDate())
+                    .notes(request.getNotes())
+                    .build();
+
+            return advancePaymentRepository.save(payment);
+        });
+
+        if (saved != null) {
+            // Tự động gửi thông báo qua Zalo cho nhân viên sau khi đã commit DB (tránh giữ connection idle in transaction)
+            zaloNotificationService.sendPaymentNotification(saved.getEmployee(), saved.getAmount(), saved.getNotes(), saved.getAdvanceDate());
+        }
 
         return saved;
     }

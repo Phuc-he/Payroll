@@ -21,13 +21,19 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 public class ReportServiceImpl implements ReportService {
+
+    private static final BigDecimal TWO = BigDecimal.valueOf(2);
 
     private final EmployeeRepository employeeRepository;
     private final TimesheetRepository timesheetRepository;
@@ -35,24 +41,53 @@ public class ReportServiceImpl implements ReportService {
     private final WorkScheduleRepository workScheduleRepository;
     private final WorkScheduleService workScheduleService;
 
+    private boolean isProfitShareEmployee(String employeeId) {
+        return "phucnd".equals(employeeId) || "quantv".equals(employeeId);
+    }
+
+    private BigDecimal calculateTotalHalfTienCat(LocalDate startDate, LocalDate endDate) {
+        List<Object[]> financials = workScheduleRepository.findMonthlyScheduleFinancials(startDate, endDate);
+        BigDecimal totalHalfTienCat = BigDecimal.ZERO;
+
+        for (Object[] row : financials) {
+            BigDecimal unitPrice = row[0] != null ? (BigDecimal) row[0] : BigDecimal.ZERO;
+            int quantity = row[1] != null ? ((Number) row[1]).intValue() : 0;
+            BigDecimal mealAllowance = row[2] != null ? (BigDecimal) row[2] : BigDecimal.ZERO;
+            BigDecimal casualWage = row[3] != null ? (BigDecimal) row[3]
+                    : (row[4] != null ? (BigDecimal) row[4] : BigDecimal.ZERO);
+            BigDecimal luongNhanVien = row[5] != null ? (BigDecimal) row[5] : BigDecimal.ZERO;
+
+            BigDecimal thanhTien = unitPrice.multiply(BigDecimal.valueOf(quantity));
+            BigDecimal tienCat = thanhTien.subtract(luongNhanVien).subtract(casualWage).subtract(mealAllowance);
+            if (tienCat.compareTo(BigDecimal.ZERO) != 0) {
+                BigDecimal halfTienCat = tienCat.divide(TWO, RoundingMode.HALF_UP);
+                totalHalfTienCat = totalHalfTienCat.add(halfTienCat);
+            }
+        }
+        return totalHalfTienCat;
+    }
+
     @Transactional(readOnly = true)
     public MonthlyPayrollResponse calculateMonthlyPayroll(String employeeId, int month, int year) {
         // Verify employee exists
         Employee emp = employeeRepository.findById(employeeId)
                 .orElseThrow(() -> new IllegalArgumentException("Employee not found"));
 
-        BigDecimal totalWage = timesheetRepository.sumWageByEmployeeAndMonth(employeeId, month, year);
-        if (totalWage == null)
-            totalWage = BigDecimal.ZERO;
+        LocalDate startDate = LocalDate.of(year, month, 1);
+        LocalDate endDate = startDate.plusMonths(1);
 
-        List<AdvancePayment> advances = advancePaymentRepository.findByEmployeeAndMonth(employeeId, month, year);
+        List<AdvancePayment> advances = advancePaymentRepository.findByEmployeeAndDateRange(employeeId, startDate, endDate);
         BigDecimal totalAdvance = advances.stream()
-                .map(AdvancePayment::getAmount)
+                .map(a -> a.getAmount() != null ? a.getAmount() : BigDecimal.ZERO)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        List<Timesheet> timesheets = timesheetRepository.findByEmployeeAndDateRange(employeeId, startDate, endDate);
+        BigDecimal totalWage = timesheets.stream()
+                .map(t -> t.getWage() != null ? t.getWage() : BigDecimal.ZERO)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
         BigDecimal actualReceived = totalWage.subtract(totalAdvance);
 
-        List<Timesheet> timesheets = timesheetRepository.findTimesheetsByEmployeeAndMonth(employeeId, month, year);
         List<DailyWorkDetail> workDetails = timesheets.stream()
                 .map(t -> DailyWorkDetail.builder()
                         .scheduleId(t.getWorkSchedule() != null ? t.getWorkSchedule().getId() : null)
@@ -71,32 +106,23 @@ public class ReportServiceImpl implements ReportService {
                         .build())
                 .collect(Collectors.toList());
 
-        // Tự động chia đôi tiền cắt cho phucnd và quantv
-        if ("phucnd".equals(employeeId) || "quantv".equals(employeeId)) {
-            List<WorkSchedule> allSchedules = workScheduleRepository.findByMonthAndYear(month, year);
-            BigDecimal totalHalfTienCat = BigDecimal.ZERO;
-            
-            for (WorkSchedule ws : allSchedules) {
-                WorkScheduleSummaryResponse summary = workScheduleService.mapToSummaryResponse(ws);
-                if (summary.getTienCat().compareTo(BigDecimal.ZERO) != 0) {
-                    BigDecimal halfTienCat = summary.getTienCat().divide(new BigDecimal(2), java.math.RoundingMode.HALF_UP);
-                    totalHalfTienCat = totalHalfTienCat.add(halfTienCat);
-                }
-            }
-            
+        // Tự động chia đôi tiền cắt cho phucnd và quantv (1 query gộp duy nhất thay vì N+1)
+        if (isProfitShareEmployee(employeeId)) {
+            BigDecimal totalHalfTienCat = calculateTotalHalfTienCat(startDate, endDate);
+
             if (totalHalfTienCat.compareTo(BigDecimal.ZERO) > 0) {
                 totalWage = totalWage.add(totalHalfTienCat);
                 actualReceived = actualReceived.add(totalHalfTienCat);
-                
+
                 workDetails.add(DailyWorkDetail.builder()
-                        .workDate(LocalDate.of(year, month, 1).plusMonths(1).minusDays(1)) // Cuối tháng
+                        .workDate(endDate.minusDays(1)) // Cuối tháng
                         .shift("TỔNG TIỀN CẮT THÁNG")
                         .wage(totalHalfTienCat)
                         .build());
             }
-            
+
             // Sắp xếp lại theo ngày
-            workDetails.sort(java.util.Comparator.comparing(DailyWorkDetail::getWorkDate));
+            workDetails.sort(Comparator.comparing(DailyWorkDetail::getWorkDate, Comparator.nullsLast(Comparator.naturalOrder())));
         }
 
         return MonthlyPayrollResponse.builder()
@@ -117,7 +143,10 @@ public class ReportServiceImpl implements ReportService {
 
     @Transactional(readOnly = true)
     public MonthlyOverviewResponse getMonthlyOverview(int month, int year) {
-        List<WorkSchedule> schedules = workScheduleRepository.findByMonthAndYear(month, year);
+        LocalDate startDate = LocalDate.of(year, month, 1);
+        LocalDate endDate = startDate.plusMonths(1);
+
+        List<WorkSchedule> schedules = workScheduleRepository.findByDateRangeWithDetails(startDate, endDate);
         List<WorkScheduleSummaryResponse> mappedSchedules = schedules.stream()
                 .map(workScheduleService::mapToSummaryResponse)
                 .collect(Collectors.toList());
@@ -125,7 +154,7 @@ public class ReportServiceImpl implements ReportService {
         BigDecimal tongTienDam = mappedSchedules.stream().map(WorkScheduleSummaryResponse::getThanhTien).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal tongTienTraNhanVien = mappedSchedules.stream().map(WorkScheduleSummaryResponse::getLuongNhanVien).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal tongTienCat = mappedSchedules.stream().map(WorkScheduleSummaryResponse::getTienCat).reduce(BigDecimal.ZERO, BigDecimal::add);
-        
+
         // Tổng lương nhân viên thuê ngoài
         BigDecimal tongLuongThueNgoai = mappedSchedules.stream()
                 .map(s -> s.getCasualWage() != null ? s.getCasualWage() : BigDecimal.ZERO)
@@ -141,7 +170,7 @@ public class ReportServiceImpl implements ReportService {
         BigDecimal soTienDaNhan = tongTienDam.subtract(congNo);
 
         // Tiền thực tế đã trả/ứng cho nhân viên cố định (từ AdvancePayment)
-        BigDecimal tongDaTraNhanVien = advancePaymentRepository.sumTotalAdvanceByMonth(month, year);
+        BigDecimal tongDaTraNhanVien = advancePaymentRepository.sumTotalAdvanceByDateRange(startDate, endDate);
         if (tongDaTraNhanVien == null) tongDaTraNhanVien = BigDecimal.ZERO;
 
         // Các khoản chi phí THỰC TẾ = Lương Thuê Ngoài (trừ luôn) + Tiền ĐÃ ỨNG/TRẢ cho NV cố định
@@ -167,16 +196,53 @@ public class ReportServiceImpl implements ReportService {
 
     @Transactional(readOnly = true)
     public List<EmployeeOverviewItem> getAllEmployeeOverviews(int month, int year) {
+        LocalDate startDate = LocalDate.of(year, month, 1);
+        LocalDate endDate = startDate.plusMonths(1);
+
         List<Employee> allEmployees = employeeRepository.findByIsDeletedFalseOrIsDeletedIsNull();
+        if (allEmployees.isEmpty()) {
+            return List.of();
+        }
+
+        // 1 query tổng lương theo từng nhân viên
+        Map<String, BigDecimal> wageByEmp = new HashMap<>();
+        for (Object[] row : timesheetRepository.sumWageGroupByEmployee(startDate, endDate)) {
+            if (row[0] != null) {
+                wageByEmp.put((String) row[0], row[1] != null ? (BigDecimal) row[1] : BigDecimal.ZERO);
+            }
+        }
+
+        // 1 query tổng tạm ứng theo từng nhân viên
+        Map<String, BigDecimal> advanceByEmp = new HashMap<>();
+        for (Object[] row : advancePaymentRepository.sumAmountGroupByEmployee(startDate, endDate)) {
+            if (row[0] != null) {
+                advanceByEmp.put((String) row[0], row[1] != null ? (BigDecimal) row[1] : BigDecimal.ZERO);
+            }
+        }
+
+        // Chỉ tính tiền cắt 1 lần duy nhất cho cả phucnd và quantv
+        boolean hasProfitShareEmp = allEmployees.stream().anyMatch(e -> isProfitShareEmployee(e.getId()));
+        BigDecimal totalHalfTienCat = hasProfitShareEmp
+                ? calculateTotalHalfTienCat(startDate, endDate)
+                : BigDecimal.ZERO;
+
         return allEmployees.stream().map(emp -> {
-            MonthlyPayrollResponse stats = calculateMonthlyPayroll(emp.getId(), month, year);
+            BigDecimal totalWage = wageByEmp.getOrDefault(emp.getId(), BigDecimal.ZERO);
+            BigDecimal totalAdvance = advanceByEmp.getOrDefault(emp.getId(), BigDecimal.ZERO);
+
+            if (isProfitShareEmployee(emp.getId()) && totalHalfTienCat.compareTo(BigDecimal.ZERO) > 0) {
+                totalWage = totalWage.add(totalHalfTienCat);
+            }
+
+            BigDecimal actualReceived = totalWage.subtract(totalAdvance);
+
             return EmployeeOverviewItem.builder()
                     .id(emp.getId())
                     .fullName(emp.getFullName())
                     .phoneNumber(emp.getPhoneNumber())
-                    .totalWage(stats.getTotalWage())
-                    .totalAdvance(stats.getTotalAdvance())
-                    .actualReceived(stats.getActualReceived())
+                    .totalWage(totalWage)
+                    .totalAdvance(totalAdvance)
+                    .actualReceived(actualReceived)
                     .build();
         }).collect(Collectors.toList());
     }

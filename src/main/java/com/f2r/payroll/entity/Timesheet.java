@@ -5,7 +5,10 @@ import lombok.*;
 import java.math.BigDecimal;
 
 @Entity
-@Table(name = "timesheet")
+@Table(name = "timesheet", indexes = {
+    @Index(name = "idx_timesheet_work_schedule", columnList = "work_schedule_id"),
+    @Index(name = "idx_timesheet_employee", columnList = "employee_id")
+})
 @Getter
 @Setter
 @NoArgsConstructor

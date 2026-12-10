@@ -62,7 +62,7 @@ public class AdvanceRequestController {
     @GetMapping("/me")
     public ResponseEntity<List<AdvanceRequestDTO>> getMyRequests(Authentication auth) {
         String empId = auth.getName();
-        return ResponseEntity.ok(advanceRequestRepository.findByEmployeeIdOrderByRequestDateDesc(empId).stream().map(this::toDto).toList());
+        return ResponseEntity.ok(advanceRequestRepository.findByEmployeeIdWithEmployeeOrderByRequestDateDesc(empId).stream().map(this::toDto).toList());
     }
 
     // 3. Admin gets all requests
@@ -71,7 +71,7 @@ public class AdvanceRequestController {
         if (!"admin".equals(auth.getName())) {
             return ResponseEntity.status(403).build();
         }
-        return ResponseEntity.ok(advanceRequestRepository.findAllByOrderByRequestDateDesc().stream().map(this::toDto).toList());
+        return ResponseEntity.ok(advanceRequestRepository.findAllWithEmployeeOrderByRequestDateDesc().stream().map(this::toDto).toList());
     }
 
     // 4. Admin pays the request
@@ -81,7 +81,7 @@ public class AdvanceRequestController {
             return ResponseEntity.status(403).build();
         }
 
-        Optional<AdvanceRequest> optReq = advanceRequestRepository.findById(id);
+        Optional<AdvanceRequest> optReq = advanceRequestRepository.findByIdWithEmployee(id);
         if (optReq.isEmpty()) return ResponseEntity.notFound().build();
 
         AdvanceRequest req = optReq.get();
@@ -113,7 +113,7 @@ public class AdvanceRequestController {
             return ResponseEntity.status(403).build();
         }
 
-        Optional<AdvanceRequest> optReq = advanceRequestRepository.findById(id);
+        Optional<AdvanceRequest> optReq = advanceRequestRepository.findByIdWithEmployee(id);
         if (optReq.isEmpty()) return ResponseEntity.notFound().build();
 
         AdvanceRequest req = optReq.get();

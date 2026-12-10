@@ -36,8 +36,9 @@ public class TelegramBotPollingService {
 
     private long lastUpdateId = 0;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final RestTemplate pollingRestTemplate = createPollingRestTemplate();
 
-    private RestTemplate createPollingRestTemplate() {
+    private static RestTemplate createPollingRestTemplate() {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(5000);
         factory.setReadTimeout(12000);
@@ -57,8 +58,7 @@ public class TelegramBotPollingService {
             long offset = lastUpdateId > 0 ? (lastUpdateId + 1) : 0;
             String url = String.format("https://api.telegram.org/bot%s/getUpdates?offset=%d&timeout=3", botToken, offset);
 
-            RestTemplate restTemplate = createPollingRestTemplate();
-            String responseStr = restTemplate.getForObject(url, String.class);
+            String responseStr = pollingRestTemplate.getForObject(url, String.class);
 
             if (responseStr == null || responseStr.isEmpty()) return;
 
@@ -183,10 +183,8 @@ public class TelegramBotPollingService {
     }
 
     private void handleQuickApproveLatest(String chatIdStr) {
-        List<AdvanceRequest> allRequests = advanceRequestRepository.findAllByOrderByRequestDateDesc();
-        AdvanceRequest latestPending = allRequests.stream()
-                .filter(r -> "PENDING".equals(r.getStatus()))
-                .findFirst()
+        AdvanceRequest latestPending = advanceRequestRepository
+                .findFirstByStatusOrderByRequestDateDesc("PENDING")
                 .orElse(null);
 
         if (latestPending == null) {
@@ -202,10 +200,8 @@ public class TelegramBotPollingService {
     }
 
     private void handleQuickRejectLatest(String chatIdStr) {
-        List<AdvanceRequest> allRequests = advanceRequestRepository.findAllByOrderByRequestDateDesc();
-        AdvanceRequest latestPending = allRequests.stream()
-                .filter(r -> "PENDING".equals(r.getStatus()))
-                .findFirst()
+        AdvanceRequest latestPending = advanceRequestRepository
+                .findFirstByStatusOrderByRequestDateDesc("PENDING")
                 .orElse(null);
 
         if (latestPending == null) {
@@ -217,7 +213,7 @@ public class TelegramBotPollingService {
     }
 
     private void approveRequest(Long requestId, String chatIdStr, Long messageIdToEdit, String callbackQueryId) {
-        Optional<AdvanceRequest> optReq = advanceRequestRepository.findById(requestId);
+        Optional<AdvanceRequest> optReq = advanceRequestRepository.findByIdWithEmployee(requestId);
         if (optReq.isEmpty()) {
             if (callbackQueryId != null) telegramService.answerCallbackQuery(callbackQueryId, "Không tìm thấy yêu cầu này!");
             telegramService.sendMessageToChat(chatIdStr, "⚠️ Không tìm thấy yêu cầu ứng lương #" + requestId);
@@ -278,7 +274,7 @@ public class TelegramBotPollingService {
     }
 
     private void rejectRequest(Long requestId, String chatIdStr, Long messageIdToEdit, String callbackQueryId) {
-        Optional<AdvanceRequest> optReq = advanceRequestRepository.findById(requestId);
+        Optional<AdvanceRequest> optReq = advanceRequestRepository.findByIdWithEmployee(requestId);
         if (optReq.isEmpty()) {
             if (callbackQueryId != null) telegramService.answerCallbackQuery(callbackQueryId, "Không tìm thấy yêu cầu này!");
             telegramService.sendMessageToChat(chatIdStr, "⚠️ Không tìm thấy yêu cầu ứng lương #" + requestId);
@@ -388,11 +384,12 @@ public class TelegramBotPollingService {
             // Tự động duyệt yêu cầu đang chờ nếu có
             List<AdvanceRequest> pendingRequests = advanceRequestRepository.findByEmployeeIdAndStatus(employee.getId(), "PENDING");
             if (pendingRequests != null && !pendingRequests.isEmpty()) {
+                LocalDateTime processedAt = LocalDateTime.now();
                 for (AdvanceRequest req : pendingRequests) {
                     req.setStatus("PAID");
-                    req.setProcessDate(LocalDateTime.now());
-                    advanceRequestRepository.save(req);
+                    req.setProcessDate(processedAt);
                 }
+                advanceRequestRepository.saveAll(pendingRequests);
             }
 
             int month = today.getMonthValue();

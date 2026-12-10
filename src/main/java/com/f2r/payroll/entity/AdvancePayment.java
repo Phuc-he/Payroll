@@ -6,7 +6,10 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 
 @Entity
-@Table(name = "advance_payment")
+@Table(name = "advance_payment", indexes = {
+    @Index(name = "idx_advance_payment_emp_date", columnList = "employee_id, advance_date"),
+    @Index(name = "idx_advance_payment_date", columnList = "advance_date")
+})
 @Getter
 @Setter
 @NoArgsConstructor

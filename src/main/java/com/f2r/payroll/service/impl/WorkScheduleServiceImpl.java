@@ -1,5 +1,6 @@
 package com.f2r.payroll.service.impl;
 
+import com.f2r.payroll.dto.EmployeeShiftDetail;
 import com.f2r.payroll.dto.EmployeeTimesheetRequest;
 import com.f2r.payroll.dto.WorkScheduleRequest;
 import com.f2r.payroll.dto.WorkScheduleSummaryResponse;
@@ -12,13 +13,15 @@ import com.f2r.payroll.repository.LocationRepository;
 import com.f2r.payroll.repository.WorkScheduleRepository;
 import com.f2r.payroll.service.WorkScheduleService;
 import lombok.RequiredArgsConstructor;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -28,6 +31,37 @@ public class WorkScheduleServiceImpl implements WorkScheduleService {
     private final WorkScheduleRepository workScheduleRepository;
     private final LocationRepository locationRepository;
     private final EmployeeRepository employeeRepository;
+
+    private void attachTimesheets(WorkSchedule workSchedule, List<EmployeeTimesheetRequest> employeeRequests) {
+        if (employeeRequests == null || employeeRequests.isEmpty()) {
+            return;
+        }
+
+        Set<String> empIds = new HashSet<>();
+        for (EmployeeTimesheetRequest empReq : employeeRequests) {
+            if (!empIds.add(empReq.getEmployeeId())) {
+                throw new IllegalArgumentException("Duplicate employee in work schedule: " + empReq.getEmployeeId());
+            }
+        }
+
+        // Batch-load toàn bộ nhân viên trong 1 câu query IN (...) thay vì N query findById
+        Map<String, Employee> employeeMap = employeeRepository.findAllById(empIds).stream()
+                .collect(Collectors.toMap(Employee::getId, Function.identity()));
+
+        for (EmployeeTimesheetRequest empReq : employeeRequests) {
+            Employee employee = employeeMap.get(empReq.getEmployeeId());
+            if (employee == null) {
+                throw new IllegalArgumentException("Employee not found: " + empReq.getEmployeeId());
+            }
+
+            Timesheet timesheet = Timesheet.builder()
+                    .employee(employee)
+                    .wage(empReq.getWage())
+                    .build();
+
+            workSchedule.addTimesheet(timesheet);
+        }
+    }
 
     @Transactional
     public WorkSchedule createWorkSchedule(WorkScheduleRequest request) {
@@ -45,23 +79,7 @@ public class WorkScheduleServiceImpl implements WorkScheduleService {
                 .paymentStatus(request.getPaymentStatus())
                 .build();
 
-        if (request.getEmployees() != null) {
-            java.util.Set<String> empIds = new java.util.HashSet<>();
-            for (EmployeeTimesheetRequest empReq : request.getEmployees()) {
-                if (!empIds.add(empReq.getEmployeeId())) {
-                    throw new IllegalArgumentException("Duplicate employee in work schedule: " + empReq.getEmployeeId());
-                }
-                Employee employee = employeeRepository.findById(empReq.getEmployeeId())
-                        .orElseThrow(() -> new IllegalArgumentException("Employee not found"));
-
-                Timesheet timesheet = Timesheet.builder()
-                        .employee(employee)
-                        .wage(empReq.getWage())
-                        .build();
-
-                workSchedule.addTimesheet(timesheet);
-            }
-        }
+        attachTimesheets(workSchedule, request.getEmployees());
 
         return workScheduleRepository.save(workSchedule);
     }
@@ -84,7 +102,7 @@ public class WorkScheduleServiceImpl implements WorkScheduleService {
 
     @Transactional
     public WorkSchedule updateWorkSchedule(Long scheduleId, WorkScheduleRequest request) {
-        WorkSchedule workSchedule = workScheduleRepository.findById(scheduleId)
+        WorkSchedule workSchedule = workScheduleRepository.findByIdWithDetails(scheduleId)
                 .orElseThrow(() -> new IllegalArgumentException("WorkSchedule not found"));
 
         Location location = locationRepository.findById(request.getLocationId())
@@ -100,31 +118,14 @@ public class WorkScheduleServiceImpl implements WorkScheduleService {
         workSchedule.setPaymentStatus(request.getPaymentStatus());
 
         workSchedule.getTimesheets().clear();
-
-        if (request.getEmployees() != null) {
-            java.util.Set<String> empIds = new java.util.HashSet<>();
-            for (EmployeeTimesheetRequest empReq : request.getEmployees()) {
-                if (!empIds.add(empReq.getEmployeeId())) {
-                    throw new IllegalArgumentException("Duplicate employee in work schedule: " + empReq.getEmployeeId());
-                }
-                Employee employee = employeeRepository.findById(empReq.getEmployeeId())
-                        .orElseThrow(() -> new IllegalArgumentException("Employee not found"));
-
-                Timesheet timesheet = Timesheet.builder()
-                        .employee(employee)
-                        .wage(empReq.getWage())
-                        .build();
-
-                workSchedule.addTimesheet(timesheet);
-            }
-        }
+        attachTimesheets(workSchedule, request.getEmployees());
 
         return workScheduleRepository.save(workSchedule);
     }
 
     @Transactional(readOnly = true)
     public WorkScheduleSummaryResponse getWorkScheduleSummary(Long scheduleId) {
-        WorkSchedule ws = workScheduleRepository.findById(scheduleId)
+        WorkSchedule ws = workScheduleRepository.findByIdWithDetails(scheduleId)
                 .orElseThrow(() -> new IllegalArgumentException("WorkSchedule not found"));
         return mapToSummaryResponse(ws);
     }
@@ -133,18 +134,18 @@ public class WorkScheduleServiceImpl implements WorkScheduleService {
         BigDecimal thanhTien = ws.getUnitPrice().multiply(BigDecimal.valueOf(ws.getQuantity()));
 
         BigDecimal luongNhanVien = ws.getTimesheets().stream()
-                .map(Timesheet::getWage)
+                .map(t -> t.getWage() != null ? t.getWage() : BigDecimal.ZERO)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
         BigDecimal mealAllowance = ws.getMealAllowance() != null ? ws.getMealAllowance() : BigDecimal.ZERO;
-        BigDecimal casualWage = ws.getCasualWage() != null ? ws.getCasualWage() : 
-                               (ws.getPrePaymentAmount() != null ? ws.getPrePaymentAmount() : BigDecimal.ZERO);
-        
+        BigDecimal casualWage = ws.getCasualWage() != null ? ws.getCasualWage() :
+                (ws.getPrePaymentAmount() != null ? ws.getPrePaymentAmount() : BigDecimal.ZERO);
+
         // Tiền cắt = Doanh thu - Lương NV (cố định) - Lương NV (thuê ngoài) - Tiền ăn
         BigDecimal tienCat = thanhTien.subtract(luongNhanVien).subtract(casualWage).subtract(mealAllowance);
 
-        List<com.f2r.payroll.dto.EmployeeShiftDetail> employees = ws.getTimesheets().stream()
-                .map(t -> com.f2r.payroll.dto.EmployeeShiftDetail.builder()
+        List<EmployeeShiftDetail> employees = ws.getTimesheets().stream()
+                .map(t -> EmployeeShiftDetail.builder()
                         .employeeId(t.getEmployee().getId())
                         .fullName(t.getEmployee().getFullName())
                         .wage(t.getWage())

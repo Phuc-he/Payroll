@@ -8,7 +8,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Entity
-@Table(name = "work_schedule")
+@Table(name = "work_schedule", indexes = {
+    @Index(name = "idx_work_schedule_date", columnList = "work_date"),
+    @Index(name = "idx_work_schedule_location", columnList = "location_id")
+})
 @Getter
 @Setter
 @NoArgsConstructor

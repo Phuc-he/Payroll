@@ -1,6 +1,7 @@
 package com.f2r.payroll.service;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
@@ -16,6 +17,15 @@ public class TelegramService {
     @Value("${telegram.bot.chat-id}")
     private String chatId;
 
+    private final RestTemplate restTemplate = createRestTemplate();
+
+    private static RestTemplate createRestTemplate() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(5000);
+        factory.setReadTimeout(10000);
+        return new RestTemplate(factory);
+    }
+
     public void sendMessage(String message) {
         sendMessageToChat(this.chatId, message);
     }
@@ -28,8 +38,7 @@ public class TelegramService {
 
         try {
             String url = "https://api.telegram.org/bot" + botToken + "/sendMessage";
-            RestTemplate restTemplate = new RestTemplate();
-            
+
             Map<String, String> payload = new HashMap<>();
             payload.put("chat_id", targetChatId);
             payload.put("text", message);
@@ -48,7 +57,6 @@ public class TelegramService {
 
         try {
             String url = "https://api.telegram.org/bot" + botToken + "/sendMessage";
-            RestTemplate restTemplate = new RestTemplate();
 
             String message = String.format(
                 "🚨 <b>YÊU CẦU ỨNG LƯƠNG MỚI</b> 🚨\n\n" +
@@ -93,7 +101,6 @@ public class TelegramService {
     public void editMessageText(String targetChatId, Long messageId, String newText) {
         try {
             String url = "https://api.telegram.org/bot" + botToken + "/editMessageText";
-            RestTemplate restTemplate = new RestTemplate();
 
             Map<String, Object> payload = new HashMap<>();
             payload.put("chat_id", targetChatId);
@@ -110,7 +117,6 @@ public class TelegramService {
     public void answerCallbackQuery(String callbackQueryId, String text) {
         try {
             String url = "https://api.telegram.org/bot" + botToken + "/answerCallbackQuery";
-            RestTemplate restTemplate = new RestTemplate();
 
             Map<String, Object> payload = new HashMap<>();
             payload.put("callback_query_id", callbackQueryId);
