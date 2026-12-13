@@ -1,0 +1,109 @@
+name: Daily PostgreSQL Backup to Telegram
+
+on:
+  schedule:
+    # 17:00 UTC = 00:00 sáng giờ Việt Nam (UTC+7) mỗi ngày
+    - cron: '0 17 * * *'
+  # Cho phép bấm chạy backup thủ công bất cứ lúc nào trên tab Actions
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Install PostgreSQL 17 client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq curl ca-certificates gnupg lsb-release jq
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
+          /usr/lib/postgresql/17/bin/pg_dump --version
+
+      - name: Dump and compress PostgreSQL database
+        id: dump
+        env:
+          PGHOST: ${{ secrets.DB_HOST || 'pg-3754cf14-josphuc2k3-29de.h.aivencloud.com' }}
+          PGPORT: ${{ secrets.DB_PORT || '20643' }}
+          PGUSER: ${{ secrets.DB_USER || 'avnadmin' }}
+          PGDATABASE: ${{ secrets.DB_NAME || 'defaultdb' }}
+          PGPASSWORD: ${{ secrets.DB_PASSWORD }}
+          PGSSLMODE: require
+        run: |
+          set -euo pipefail
+          if [ -z "$PGPASSWORD" ]; then
+            echo "::error::Thiếu secret DB_PASSWORD trên GitHub!"
+            exit 1
+          fi
+
+          VN_STAMP=$(TZ='Asia/Ho_Chi_Minh' date '+%Y-%m-%d_%H-%M')
+          VN_DISPLAY=$(TZ='Asia/Ho_Chi_Minh' date '+%d/%m/%Y %H:%M')
+          BACKUP_SQL="/tmp/payroll_backup_${VN_STAMP}.sql"
+          BACKUP_GZ="${BACKUP_SQL}.gz"
+
+          /usr/lib/postgresql/17/bin/pg_dump \
+            --no-owner \
+            --no-privileges \
+            --clean \
+            --if-exists \
+            --inserts \
+            --format=plain \
+            --file="$BACKUP_SQL"
+
+          test -s "$BACKUP_SQL"
+          gzip -9 "$BACKUP_SQL"
+          test -s "$BACKUP_GZ"
+
+          FILE_SIZE=$(du -h "$BACKUP_GZ" | cut -f1)
+          echo "backup_file=$BACKUP_GZ" >> "$GITHUB_OUTPUT"
+          echo "vn_display=$VN_DISPLAY" >> "$GITHUB_OUTPUT"
+          echo "file_size=$FILE_SIZE" >> "$GITHUB_OUTPUT"
+          echo "db_name=$PGDATABASE" >> "$GITHUB_OUTPUT"
+          echo "Created backup $BACKUP_GZ ($FILE_SIZE)"
+
+      - name: Send backup file to Telegram Admin
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BACKUP_FILE: ${{ steps.dump.outputs.backup_file }}
+          VN_DISPLAY: ${{ steps.dump.outputs.vn_display }}
+          FILE_SIZE: ${{ steps.dump.outputs.file_size }}
+          DB_NAME: ${{ steps.dump.outputs.db_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::error::Thiếu secret TELEGRAM_BOT_TOKEN hoặc TELEGRAM_CHAT_ID trên GitHub!"
+            exit 1
+          fi
+
+          CAPTION=$(printf "✅ <b>BACKUP DATABASE THÀNH CÔNG</b>\n📅 <b>Thời gian:</b> %s (VN)\n🗄️ <b>Database:</b> <code>%s</code>\n📦 <b>Dung lượng:</b> %s\n💡 <i>Giải nén ra file .sql để xem hoặc restore bằng psql/DBeaver.</i>" "$VN_DISPLAY" "$DB_NAME" "$FILE_SIZE")
+
+          RESP=$(curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
+            -F "chat_id=${TELEGRAM_CHAT_ID}" \
+            -F "document=@${BACKUP_FILE}" \
+            -F "parse_mode=HTML" \
+            -F "caption=${CAPTION}")
+
+          echo "$RESP" | jq -e '.ok == true' > /dev/null
+          rm -f "$BACKUP_FILE"
+          echo "Backup sent to Telegram successfully!"
+
+      - name: Notify Telegram on backup failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
+            VN_DISPLAY=$(TZ='Asia/Ho_Chi_Minh' date '+%d/%m/%Y %H:%M')
+            MSG=$(printf "❌ <b>BACKUP DATABASE THẤT BẠI!</b>\n📅 <b>Thời gian:</b> %s (VN)\n👉 Kiểm tra chi tiết tại tab <b>Actions</b> trên GitHub." "$VN_DISPLAY")
+
+            curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${TELEGRAM_CHAT_ID}" \
+              -d "parse_mode=HTML" \
+              --data-urlencode "text=${MSG}" > /dev/null || true
+          fi
