@@ -1,10 +1,36 @@
 const API_BASE = '/api/payroll';
 let currentSchedules = {};
+let currentOverviewSchedules = [];
 let currentAdvanceDetails = {};
+let currentAdvanceRequests = {};
+let cachedLocations = [];
 let editingScheduleId = null;
+
 // Format money to VND
 const formatMoney = (amount) => {
-    return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(amount);
+    return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(amount || 0);
+};
+
+// Chuẩn hóa tiếng Việt không dấu để tìm kiếm nhanh
+const normalizeVi = (str) => {
+    if (!str) return '';
+    return String(str)
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'D')
+        .toLowerCase()
+        .trim();
+};
+
+const escapeHtml = (str) => {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 };
 
 // ==========================================
@@ -15,16 +41,138 @@ async function loadLocations() {
         const res = await fetch(`${API_BASE}/locations`);
         if (!res.ok) return;
         const locations = await res.json();
+        cachedLocations = locations;
         const select = document.getElementById('locationId');
+        const prevSelected = select ? select.value : '';
+        if (!select) return;
         if (locations.length === 0) {
             select.innerHTML = '<option value="">Chưa có địa điểm</option>';
             return;
         }
-        select.innerHTML = locations.map(loc => `<option value="${loc.id}">${loc.name}</option>`).join('');
+        select.innerHTML = locations.map(loc => `<option value="${loc.id}">${escapeHtml(loc.name)}</option>`).join('');
+        if (prevSelected && locations.some(l => String(l.id) === String(prevSelected))) {
+            select.value = prevSelected;
+        }
     } catch (e) {
         console.error('Lỗi khi tải địa điểm', e);
     }
 }
+
+// ==========================================
+// QUẢN LÝ ĐỊA ĐIỂM (CRUD MODAL)
+// ==========================================
+window.openLocationModal = async function() {
+    const modal = document.getElementById('locationManagerModal');
+    if (modal) modal.classList.remove('hidden');
+    await loadLocations();
+    renderLocationManagerList();
+};
+
+window.closeLocationModal = function() {
+    const modal = document.getElementById('locationManagerModal');
+    if (modal) modal.classList.add('hidden');
+};
+
+function renderLocationManagerList() {
+    const container = document.getElementById('locationManagerList');
+    if (!container) return;
+    if (!cachedLocations || cachedLocations.length === 0) {
+        container.innerHTML = '<p style="color: var(--text-secondary); font-size: 0.875rem; font-style: italic; text-align: center; padding: 1rem 0;">Chưa có địa điểm nào.</p>';
+        return;
+    }
+
+    container.innerHTML = `
+        <table class="dates-table" style="margin-top: 0;">
+            <thead>
+                <tr>
+                    <th style="width: 60px;">ID</th>
+                    <th>Tên địa điểm</th>
+                    <th style="width: 135px; text-align: center;">Thao tác</th>
+                </tr>
+            </thead>
+            <tbody>
+                ${cachedLocations.map(loc => `
+                    <tr>
+                        <td><span class="badge badge-slate">#${loc.id}</span></td>
+                        <td style="font-weight: 600; color: var(--text-primary);">${escapeHtml(loc.name)}</td>
+                        <td style="display: flex; gap: 0.35rem; justify-content: center;">
+                            <button type="button" class="action-btn action-btn-warning" onclick="renameLocationItem(${loc.id})">Sửa</button>
+                            <button type="button" class="action-btn action-btn-danger" onclick="deleteLocationItem(${loc.id})">Xóa</button>
+                        </td>
+                    </tr>
+                `).join('')}
+            </tbody>
+        </table>
+    `;
+}
+
+const createLocationFormEl = document.getElementById('createLocationForm');
+if (createLocationFormEl) {
+    createLocationFormEl.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const input = document.getElementById('newLocationName');
+        const name = input.value.trim();
+        if (!name) return;
+
+        try {
+            const res = await fetch(`${API_BASE}/locations`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name })
+            });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.message || 'Không thể thêm địa điểm mới');
+            }
+            input.value = '';
+            await loadLocations();
+            renderLocationManagerList();
+        } catch (err) {
+            alert('Lỗi: ' + err.message);
+        }
+    });
+}
+
+window.renameLocationItem = async function(id) {
+    const loc = cachedLocations.find(l => l.id === id);
+    if (!loc) return;
+    const newName = prompt('Nhập tên mới cho địa điểm:', loc.name);
+    if (newName === null || !newName.trim() || newName.trim() === loc.name) return;
+
+    try {
+        const res = await fetch(`${API_BASE}/locations/${id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: newName.trim() })
+        });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.message || 'Không thể cập nhật tên địa điểm');
+        }
+        await loadLocations();
+        renderLocationManagerList();
+    } catch (err) {
+        alert('Lỗi: ' + err.message);
+    }
+};
+
+window.deleteLocationItem = async function(id) {
+    const loc = cachedLocations.find(l => l.id === id);
+    const label = loc ? loc.name : `#${id}`;
+    if (!confirm(`Bạn có chắc chắn muốn xóa địa điểm "${label}" không?`)) return;
+
+    try {
+        const res = await fetch(`${API_BASE}/locations/${id}`, { method: 'DELETE' });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.message || 'Không thể xóa địa điểm này');
+        }
+        await loadLocations();
+        renderLocationManagerList();
+    } catch (err) {
+        alert('Lỗi: ' + err.message);
+    }
+};
 
 async function loadEmployees() {
     try {
@@ -124,8 +272,143 @@ window.addEventListener('popstate', (event) => {
 
 
 // ==========================================
-// 1. TỔNG QUAN THÁNG
+// 1. TỔNG QUAN THÁNG + BỘ LỌC & TÌM KIẾM
 // ==========================================
+function renderOverviewSchedulesTable() {
+    const tbody = document.getElementById('overviewSchedulesTbody');
+    const summaryEl = document.getElementById('overviewFilterSummary');
+    if (!tbody) return;
+
+    const statusFilter = document.getElementById('filterOverviewStatus')?.value || 'ALL';
+    const locationFilter = document.getElementById('filterOverviewLocation')?.value || 'ALL';
+    const shiftFilter = document.getElementById('filterOverviewShift')?.value || 'ALL';
+    const empQuery = normalizeVi(document.getElementById('filterOverviewEmployee')?.value || '');
+
+    const filtered = currentOverviewSchedules.filter(s => {
+        if (statusFilter !== 'ALL' && s.paymentStatus !== statusFilter) return false;
+        if (locationFilter !== 'ALL' && (s.locationName || '') !== locationFilter) return false;
+        if (shiftFilter !== 'ALL' && s.shift !== shiftFilter) return false;
+        if (empQuery) {
+            const matchedEmp = (s.employees || []).some(emp =>
+                normalizeVi(emp.employeeId).includes(empQuery) ||
+                normalizeVi(emp.fullName).includes(empQuery)
+            );
+            const matchedLoc = normalizeVi(s.locationName).includes(empQuery);
+            if (!matchedEmp && !matchedLoc) return false;
+        }
+        return true;
+    });
+
+    const isFiltered = statusFilter !== 'ALL' || locationFilter !== 'ALL' || shiftFilter !== 'ALL' || empQuery !== '';
+    if (summaryEl) {
+        if (isFiltered) {
+            const sumRevenue = filtered.reduce((acc, s) => acc + (s.thanhTien || 0), 0);
+            const sumProfit = filtered.reduce((acc, s) => acc + (s.tienCat || 0), 0);
+            summaryEl.style.display = 'flex';
+            summaryEl.innerHTML = `
+                <span>🔍 Đang lọc: <strong>${filtered.length}/${currentOverviewSchedules.length}</strong> ca</span>
+                <span>• Doanh thu lọc: <strong style="color: #7c3aed;">${formatMoney(sumRevenue)}</strong></span>
+                <span>• Tiền cắt lọc: <strong style="color: var(--success);">${formatMoney(sumProfit)}</strong></span>
+            `;
+        } else {
+            summaryEl.style.display = 'none';
+        }
+    }
+
+    if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="11" style="text-align: center; padding: 1.5rem; color: var(--text-secondary); font-style: italic;">Không có ca làm việc nào khớp bộ lọc.</td></tr>';
+        return;
+    }
+
+    let currentDate = '';
+    let isEvenDay = false;
+
+    tbody.innerHTML = filtered.map(s => {
+        if (s.workDate !== currentDate) {
+            currentDate = s.workDate;
+            isEvenDay = !isEvenDay;
+        }
+        const rowClass = isEvenDay ? 'alt-row' : '';
+
+        let shiftBadge = `<span class="badge badge-slate">${escapeHtml(s.shift || '')}</span>`;
+        if (s.shift === 'SÁNG') shiftBadge = `<span class="badge badge-warning">SÁNG</span>`;
+        else if (s.shift === 'CHIỀU') shiftBadge = `<span class="badge badge-info">CHIỀU</span>`;
+        else if (s.shift === 'TỐI') shiftBadge = `<span class="badge badge-purple">TỐI</span>`;
+
+        const locHtml = s.locationName ? `<span class="badge badge-slate">${escapeHtml(s.locationName)}</span>` : '<span style="color: var(--text-muted);">-</span>';
+        const isPaid = s.paymentStatus === 'ĐÃ NHẬN';
+
+        return `
+        <tr class="${rowClass}">
+            <td style="font-weight: 600; color: var(--text-primary);">${s.workDate}</td>
+            <td>${shiftBadge}</td>
+            <td>${locHtml}</td>
+            <td class="text-center" style="font-weight: 700; color: var(--primary);">${s.quantity || 0}</td>
+            <td class="format-money text-right" style="color: #4f46e5; font-weight: 500;">${formatMoney(s.luongNhanVien)}</td>
+            <td class="text-center" style="font-weight: 600;">${s.casualWorkerCount || 0}</td>
+            <td class="format-money text-right" style="color: #e11d48;">${formatMoney(s.casualWage)}</td>
+            <td class="format-money text-right" style="font-weight: 600; color: var(--text-primary);">${formatMoney(s.thanhTien)}</td>
+            <td class="format-money text-right" style="color: var(--success); font-weight: 700;">${formatMoney(s.tienCat)}</td>
+            <td class="text-center">
+                <select class="status-select ${isPaid ? 'status-paid' : 'status-unpaid'}" data-id="${s.id}">
+                    <option value="CHƯA NHẬN" ${!isPaid ? 'selected' : ''}>CHƯA NHẬN</option>
+                    <option value="ĐÃ NHẬN" ${isPaid ? 'selected' : ''}>ĐÃ NHẬN</option>
+                </select>
+            </td>
+            <td style="display: flex; gap: 0.3rem; justify-content: center;">
+                <button type="button" class="action-btn action-btn-primary" onclick="showScheduleDetails(${s.id})" title="Xem chi tiết">Xem</button>
+                <button type="button" class="action-btn action-btn-info" onclick="duplicateWorkSchedule(${s.id})" title="Nhân bản thành ca mới">Nhân bản</button>
+                <button type="button" class="action-btn action-btn-warning" onclick="editWorkSchedule(${s.id})" title="Sửa ca làm việc">Sửa</button>
+                <button type="button" class="action-btn action-btn-danger" onclick="deleteWorkSchedule(${s.id})" title="Xóa ca làm việc">
+                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                    </svg>
+                </button>
+            </td>
+        </tr>
+        `;
+    }).join('');
+
+    // Gắn sự kiện thay đổi trạng thái
+    tbody.querySelectorAll('.status-select').forEach(selectEl => {
+        selectEl.addEventListener('change', async (event) => {
+            const scheduleId = event.target.getAttribute('data-id');
+            const newStatus = event.target.value;
+            try {
+                const updateRes = await fetch(`${API_BASE}/work-schedules/${scheduleId}/status?status=${encodeURIComponent(newStatus)}`, { method: 'PUT' });
+                if (!updateRes.ok) throw new Error('Không thể cập nhật trạng thái');
+
+                if (newStatus === 'ĐÃ NHẬN') {
+                    event.target.className = 'status-select status-paid';
+                } else {
+                    event.target.className = 'status-select status-unpaid';
+                }
+                const targetSchedule = currentSchedules[scheduleId];
+                if (targetSchedule) targetSchedule.paymentStatus = newStatus;
+            } catch (err) {
+                alert(err.message);
+                event.target.value = newStatus === 'ĐÃ NHẬN' ? 'CHƯA NHẬN' : 'ĐÃ NHẬN';
+            }
+        });
+    });
+}
+
+window.quickFilterUnpaid = function() {
+    const statusEl = document.getElementById('filterOverviewStatus');
+    if (statusEl) {
+        statusEl.value = statusEl.value === 'CHƯA NHẬN' ? 'ALL' : 'CHƯA NHẬN';
+        renderOverviewSchedulesTable();
+    }
+};
+
+window.resetOverviewFilters = function() {
+    if (document.getElementById('filterOverviewStatus')) document.getElementById('filterOverviewStatus').value = 'ALL';
+    if (document.getElementById('filterOverviewLocation')) document.getElementById('filterOverviewLocation').value = 'ALL';
+    if (document.getElementById('filterOverviewShift')) document.getElementById('filterOverviewShift').value = 'ALL';
+    if (document.getElementById('filterOverviewEmployee')) document.getElementById('filterOverviewEmployee').value = '';
+    renderOverviewSchedulesTable();
+};
+
 document.getElementById('overviewForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const month = document.getElementById('overviewMonth').value;
@@ -136,19 +419,53 @@ document.getElementById('overviewForm').addEventListener('submit', async (e) => 
         const res = await fetch(`${API_BASE}/reports/monthly-overview?month=${month}&year=${year}`);
         if (!res.ok) throw new Error('Không tìm thấy dữ liệu hoặc có lỗi xảy ra');
         const data = await res.json();
-        
+
+        // Reset cache mỗi lần tải tháng mới để tránh phình bộ nhớ
+        currentSchedules = {};
+        currentOverviewSchedules = data.schedules || [];
+        currentOverviewSchedules.forEach(s => { currentSchedules[s.id] = s; });
+
+        const uniqueLocations = [...new Set(currentOverviewSchedules.map(s => s.locationName).filter(Boolean))].sort();
+        const unpaidCount = currentOverviewSchedules.filter(s => s.paymentStatus === 'CHƯA NHẬN').length;
+
         let schedulesHtml = '';
-        if (data.schedules && data.schedules.length > 0) {
-            let currentDate = '';
-            let isEvenDay = false;
-            
+        if (currentOverviewSchedules.length > 0) {
             schedulesHtml = `
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 2rem; margin-bottom: 1rem;">
-                    <h3 style="margin: 0; font-size: 1.15rem; color: var(--text-primary);">Danh Sách Ca Trong Tháng</h3>
-                    <button type="button" class="btn-secondary" style="padding: 5px 12px; font-size: 0.8rem;" onclick="document.getElementById('overviewForm').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }))">
-                        🔄 Làm Mới
-                    </button>
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 2rem; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 0.5rem;">
+                    <h3 style="margin: 0; font-size: 1.15rem; color: var(--text-primary);">Danh Sách Ca Trong Tháng (${currentOverviewSchedules.length} ca)</h3>
+                    <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+                        <button type="button" class="action-btn action-btn-warning" style="padding: 5px 12px; font-size: 0.8rem;" onclick="quickFilterUnpaid()">
+                            💰 Công Nợ (${unpaidCount})
+                        </button>
+                        <button type="button" class="btn-secondary" style="padding: 5px 12px; font-size: 0.8rem;" onclick="document.getElementById('overviewForm').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }))">
+                            🔄 Làm Mới
+                        </button>
+                    </div>
                 </div>
+
+                <!-- Thanh bộ lọc nhanh -->
+                <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; margin-bottom: 0.85rem; padding: 0.75rem; background: var(--bg-color); border: 1px solid var(--border-color); border-radius: var(--radius-md);">
+                    <select id="filterOverviewStatus" onchange="renderOverviewSchedulesTable()" style="padding: 0.45rem 0.65rem; border-radius: 6px; border: 1px solid var(--border-color); font-size: 0.85rem; background: white;">
+                        <option value="ALL">Tất cả trạng thái</option>
+                        <option value="CHƯA NHẬN">⚠️ CHƯA NHẬN (Công nợ)</option>
+                        <option value="ĐÃ NHẬN">✅ ĐÃ NHẬN</option>
+                    </select>
+                    <select id="filterOverviewLocation" onchange="renderOverviewSchedulesTable()" style="padding: 0.45rem 0.65rem; border-radius: 6px; border: 1px solid var(--border-color); font-size: 0.85rem; background: white;">
+                        <option value="ALL">Tất cả địa điểm</option>
+                        ${uniqueLocations.map(loc => `<option value="${escapeHtml(loc)}">${escapeHtml(loc)}</option>`).join('')}
+                    </select>
+                    <select id="filterOverviewShift" onchange="renderOverviewSchedulesTable()" style="padding: 0.45rem 0.65rem; border-radius: 6px; border: 1px solid var(--border-color); font-size: 0.85rem; background: white;">
+                        <option value="ALL">Tất cả ca</option>
+                        <option value="SÁNG">SÁNG</option>
+                        <option value="CHIỀU">CHIỀU</option>
+                        <option value="TỐI">TỐI</option>
+                    </select>
+                    <input type="text" id="filterOverviewEmployee" oninput="renderOverviewSchedulesTable()" placeholder="🔎 Tìm tên / mã NV hoặc địa điểm..." style="flex: 1; min-width: 180px; padding: 0.45rem 0.75rem; border-radius: 6px; border: 1px solid var(--border-color); font-size: 0.85rem;">
+                    <button type="button" class="btn-secondary" onclick="resetOverviewFilters()" style="padding: 0.45rem 0.75rem; font-size: 0.8rem;">✕ Xóa lọc</button>
+                </div>
+
+                <div id="overviewFilterSummary" style="display: none; gap: 1rem; flex-wrap: wrap; align-items: center; margin-bottom: 0.75rem; padding: 0.5rem 0.85rem; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; font-size: 0.85rem; color: #1e40af;"></div>
+
                 <table class="dates-table">
                     <thead>
                         <tr>
@@ -165,53 +482,7 @@ document.getElementById('overviewForm').addEventListener('submit', async (e) => 
                             <th class="text-center">Thao tác</th>
                         </tr>
                     </thead>
-                    <tbody>
-                        ${data.schedules.map(s => {
-                            currentSchedules[s.id] = s;
-                            if (s.workDate !== currentDate) {
-                                currentDate = s.workDate;
-                                isEvenDay = !isEvenDay;
-                            }
-                            const rowClass = isEvenDay ? 'alt-row' : '';
-                            
-                            let shiftBadge = `<span class="badge badge-slate">${s.shift || ''}</span>`;
-                            if (s.shift === 'SÁNG') shiftBadge = `<span class="badge badge-warning">SÁNG</span>`;
-                            else if (s.shift === 'CHIỀU') shiftBadge = `<span class="badge badge-info">CHIỀU</span>`;
-                            else if (s.shift === 'TỐI') shiftBadge = `<span class="badge badge-purple">TỐI</span>`;
-                            
-                            const locHtml = s.locationName ? `<span class="badge badge-slate">${s.locationName}</span>` : '<span style="color: var(--text-muted);">-</span>';
-                            const isPaid = s.paymentStatus === 'ĐÃ NHẬN';
-                            
-                            return `
-                            <tr class="${rowClass}">
-                                <td style="font-weight: 600; color: var(--text-primary);">${s.workDate}</td>
-                                <td>${shiftBadge}</td>
-                                <td>${locHtml}</td>
-                                <td class="text-center" style="font-weight: 700; color: var(--primary);">${s.quantity || 0}</td>
-                                <td class="format-money text-right" style="color: #4f46e5; font-weight: 500;">${formatMoney(s.luongNhanVien)}</td>
-                                <td class="text-center" style="font-weight: 600;">${s.casualWorkerCount || 0}</td>
-                                <td class="format-money text-right" style="color: #e11d48;">${formatMoney(s.casualWage)}</td>
-                                <td class="format-money text-right" style="font-weight: 600; color: var(--text-primary);">${formatMoney(s.thanhTien)}</td>
-                                <td class="format-money text-right" style="color: var(--success); font-weight: 700;">${formatMoney(s.tienCat)}</td>
-                                <td class="text-center">
-                                    <select class="status-select ${isPaid ? 'status-paid' : 'status-unpaid'}" data-id="${s.id}">
-                                        <option value="CHƯA NHẬN" ${!isPaid ? 'selected' : ''}>CHƯA NHẬN</option>
-                                        <option value="ĐÃ NHẬN" ${isPaid ? 'selected' : ''}>ĐÃ NHẬN</option>
-                                    </select>
-                                </td>
-                                <td style="display: flex; gap: 0.35rem; justify-content: center;">
-                                    <button type="button" class="action-btn action-btn-primary" onclick="showScheduleDetails(${s.id})" title="Xem chi tiết">Xem</button>
-                                    <button type="button" class="action-btn action-btn-warning" onclick="editWorkSchedule(${s.id})" title="Sửa ca làm việc">Sửa</button>
-                                    <button type="button" class="action-btn action-btn-danger" onclick="deleteWorkSchedule(${s.id})" title="Xóa ca làm việc">
-                                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                                        </svg>
-                                    </button>
-                                </td>
-                            </tr>
-                            `;
-                        }).join('')}
-                    </tbody>
+                    <tbody id="overviewSchedulesTbody"></tbody>
                 </table>
             `;
         } else {
@@ -233,7 +504,7 @@ document.getElementById('overviewForm').addEventListener('submit', async (e) => 
                 <div class="metric-card">
                     <div class="metric-card-label">Tổng Tiền Cắt (Lợi Nhuận Gốc)</div>
                     <div class="metric-card-value format-money" style="color: var(--success);">${formatMoney(data.tongTienCat)}</div>
-                    <div class="metric-card-sub">= Doanh thu - Lương NV</div>
+                    <div class="metric-card-sub">= Doanh thu - Lương NV - Chi phí</div>
                 </div>
                 <div class="metric-card">
                     <div class="metric-card-label">Lương Thuê Ngoài</div>
@@ -267,27 +538,9 @@ document.getElementById('overviewForm').addEventListener('submit', async (e) => 
         `;
         resultBox.classList.remove('hidden');
 
-        // Gắn sự kiện thay đổi trạng thái
-        document.querySelectorAll('.status-select').forEach(selectEl => {
-            selectEl.addEventListener('change', async (event) => {
-                const scheduleId = event.target.getAttribute('data-id');
-                const newStatus = event.target.value;
-                try {
-                    const updateRes = await fetch(`${API_BASE}/work-schedules/${scheduleId}/status?status=${newStatus}`, { method: 'PUT' });
-                    if (!updateRes.ok) throw new Error('Không thể cập nhật trạng thái');
-                    
-                    if (newStatus === 'ĐÃ NHẬN') {
-                        event.target.className = 'status-select status-paid';
-                    } else {
-                        event.target.className = 'status-select status-unpaid';
-                    }
-                } catch (err) {
-                    alert(err.message);
-                    event.target.value = newStatus === 'ĐÃ NHẬN' ? 'CHƯA NHẬN' : 'ĐÃ NHẬN';
-                }
-            });
-        });
-
+        if (currentOverviewSchedules.length > 0) {
+            renderOverviewSchedulesTable();
+        }
     } catch (error) {
         resultBox.innerHTML = `<p style="color: var(--danger)">${error.message}</p>`;
         resultBox.classList.remove('hidden');
@@ -782,8 +1035,26 @@ function calculateLiveWage() {
     document.querySelectorAll('.emp-wage-input').forEach(input => {
         if (input.value) total += parseFloat(input.value);
     });
-    document.getElementById('liveTotalWage').innerHTML = `Tổng lương NV trong đám: <span class="format-money">${formatMoney(total)}</span>`;
+    const unitPrice = parseFloat(document.getElementById('unitPrice')?.value || 0);
+    const quantity = parseInt(document.getElementById('quantity')?.value || 0, 10);
+    const casualWage = parseFloat(document.getElementById('casualWage')?.value || 0);
+    const mealAllowance = parseFloat(document.getElementById('mealAllowance')?.value || 0);
+    const revenue = unitPrice * quantity;
+    const profit = revenue - total - casualWage - mealAllowance;
+
+    document.getElementById('liveTotalWage').innerHTML = `
+        <div style="display: flex; gap: 1.25rem; flex-wrap: wrap; align-items: center;">
+            <span>Doanh thu: <span class="format-money" style="color: #7c3aed;">${formatMoney(revenue)}</span></span>
+            <span>Lương NV cố định: <span class="format-money" style="color: var(--primary);">${formatMoney(total)}</span></span>
+            <span>Tiền cắt dự kiến: <span class="format-money" style="color: ${profit < 0 ? 'var(--danger)' : 'var(--success)'};">${formatMoney(profit)}</span></span>
+        </div>
+    `;
 }
+
+['unitPrice', 'casualWage', 'mealAllowance'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('input', calculateLiveWage);
+});
 
 // Lắng nghe sự kiện sửa lương ở danh sách mặc định
 document.getElementById('employeeList').addEventListener('input', (e) => {
@@ -932,6 +1203,12 @@ window.showScheduleDetails = async function(id) {
                     <div class="metric-card-label">Lương NV Cố Định</div>
                     <div class="format-money" style="color: #4f46e5; font-weight: 700;">${formatMoney(s.luongNhanVien)}</div>
                 </div>
+                ${s.mealAllowance && s.mealAllowance > 0 ? `
+                <div class="metric-card" style="grid-column: 1 / -1; padding: 0.75rem 1rem;">
+                    <div class="metric-card-label">Tiền Ăn / Chi Phí Phát Sinh</div>
+                    <div class="format-money" style="color: #d97706; font-weight: 700;">${formatMoney(s.mealAllowance)}</div>
+                </div>
+                ` : ''}
             </div>
         `;
     } else {
@@ -1063,23 +1340,28 @@ window.deleteWorkSchedule = async function(id) {
     }
 };
 
-window.editWorkSchedule = function(id) {
-    const s = currentSchedules[id];
-    if(!s) return;
-    
-    editingScheduleId = id;
-    
-    // Switch to create tab
+function populateScheduleFormFromData(s, isDuplicate = false) {
     document.querySelector('.nav-item[data-target="create-page"]').click();
-    
-    // Change form button text and title
-    document.querySelector('#createScheduleForm button[type="submit"]').innerText = 'Cập Nhật Ca';
-    document.querySelector('#create-page h2').innerText = 'Sửa Ca Làm Việc #' + id;
-    
-    // Populate scalar fields
-    document.getElementById('workDate').value = s.workDate;
+
+    const cancelBtn = document.getElementById('btnCancelEditSchedule');
+    if (cancelBtn) cancelBtn.style.display = 'inline-block';
+
+    if (isDuplicate) {
+        editingScheduleId = null;
+        document.querySelector('#createScheduleForm button[type="submit"]').innerText = 'Tạo Ca Mới (Từ Bản Sao)';
+        document.querySelector('#create-page h2').innerText = 'Tạo Ca Mới (Nhân bản từ #' + s.id + ')';
+        setDefaultWorkDate();
+        document.getElementById('paymentStatus').value = 'CHƯA NHẬN';
+    } else {
+        editingScheduleId = s.id;
+        document.querySelector('#createScheduleForm button[type="submit"]').innerText = 'Cập Nhật Ca';
+        document.querySelector('#create-page h2').innerText = 'Sửa Ca Làm Việc #' + s.id;
+        document.getElementById('workDate').value = s.workDate;
+        document.getElementById('paymentStatus').value = s.paymentStatus;
+    }
+
     document.getElementById('shift').value = s.shift;
-    
+
     // Find location ID
     const locSelect = document.getElementById('locationId');
     for (let i = 0; i < locSelect.options.length; i++) {
@@ -1088,26 +1370,51 @@ window.editWorkSchedule = function(id) {
             break;
         }
     }
-    
+
     document.getElementById('unitPrice').value = s.unitPrice;
     document.getElementById('quantity').value = s.quantity;
-    document.getElementById('casualWage').value = s.casualWage;
-    document.getElementById('paymentStatus').value = s.paymentStatus;
-    
+    document.getElementById('casualWage').value = s.casualWage || 0;
+    if (document.getElementById('mealAllowance')) {
+        document.getElementById('mealAllowance').value = s.mealAllowance || 0;
+    }
     document.getElementById('casualWorkerCount').value = s.casualWorkerCount || 0;
-    
+
     generateEmployeeRows();
-    
+
     // Populate employees
     const rows = document.querySelectorAll('.employee-row');
     if (s.employees) {
-        for(let i=0; i<s.employees.length; i++) {
+        for (let i = 0; i < s.employees.length; i++) {
             if (i < rows.length) {
                 rows[i].querySelector('.emp-id-input').value = s.employees[i].employeeId;
                 rows[i].querySelector('.emp-wage-input').value = s.employees[i].wage;
             }
         }
     }
+    calculateLiveWage();
+}
+
+window.editWorkSchedule = function(id) {
+    const s = currentSchedules[id];
+    if (!s) return;
+    populateScheduleFormFromData(s, false);
+};
+
+window.duplicateWorkSchedule = function(id) {
+    const s = currentSchedules[id];
+    if (!s) return;
+    populateScheduleFormFromData(s, true);
+};
+
+window.resetScheduleForm = function() {
+    editingScheduleId = null;
+    document.getElementById('createScheduleForm').reset();
+    document.querySelector('#createScheduleForm button[type="submit"]').innerText = 'Tạo Ca Mới';
+    document.querySelector('#create-page h2').innerText = 'Tạo Ca Làm Việc Mới';
+    const cancelBtn = document.getElementById('btnCancelEditSchedule');
+    if (cancelBtn) cancelBtn.style.display = 'none';
+    generateEmployeeRows();
+    setDefaultWorkDate();
     calculateLiveWage();
 };
 
@@ -1144,7 +1451,7 @@ document.getElementById('createScheduleForm').addEventListener('submit', async (
         locationId: parseInt(document.getElementById('locationId').value),
         unitPrice: parseFloat(document.getElementById('unitPrice').value),
         quantity: parseInt(document.getElementById('quantity').value),
-        mealAllowance: 0,
+        mealAllowance: parseFloat(document.getElementById('mealAllowance')?.value || 0),
         casualWage: parseFloat(document.getElementById('casualWage')?.value || 0),
         paymentStatus: document.getElementById('paymentStatus').value,
         employees: employees
@@ -1153,7 +1460,8 @@ document.getElementById('createScheduleForm').addEventListener('submit', async (
     try {
         let res;
         if (editingScheduleId) {
-            res = await fetch(`${API_BASE}/work-schedules/${editingScheduleId}`, {
+            const updatedId = editingScheduleId;
+            res = await fetch(`${API_BASE}/work-schedules/${updatedId}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
@@ -1163,14 +1471,10 @@ document.getElementById('createScheduleForm').addEventListener('submit', async (
             resultBox.innerHTML = `
                 <div style="text-align: center;">
                     <p style="color: var(--success); font-size: 1.2rem; font-weight: bold; margin-bottom: 0.5rem;">Cập nhật thành công!</p>
-                    <p>Đã cập nhật ca làm việc ID: <strong>${editingScheduleId}</strong></p>
+                    <p>Đã cập nhật ca làm việc ID: <strong>${updatedId}</strong></p>
                 </div>
             `;
-            
-            // Reset state
-            editingScheduleId = null;
-            document.querySelector('#createScheduleForm button[type="submit"]').innerText = 'Tạo Ca Mới';
-            document.querySelector('#create-page h2').innerText = 'Tạo Ca Mới';
+            resetScheduleForm();
         } else {
             res = await fetch(`${API_BASE}/work-schedules`, {
                 method: 'POST',
@@ -1187,11 +1491,7 @@ document.getElementById('createScheduleForm').addEventListener('submit', async (
                     <p style="font-size: 0.875rem; color: var(--text-secondary); margin-top: 0.5rem;">Hãy chuyển sang tab "Tổng Kết Ca" để kiểm tra.</p>
                 </div>
             `;
-            
-            // Xóa form sau khi tạo thành công
-            document.getElementById('createScheduleForm').reset();
-            generateEmployeeRows();
-            setDefaultWorkDate();
+            resetScheduleForm();
         }
         
         // Cập nhật lại toàn bộ dữ liệu để load ca mới hoặc ca vừa sửa
@@ -1241,13 +1541,18 @@ async function loadAdvanceRequests() {
         const requests = await res.json();
         
         const tbody = document.querySelector('#advanceRequestsTable tbody');
+        currentAdvanceRequests = {};
         if (requests.length === 0) {
             tbody.innerHTML = '<tr><td colspan="6" class="text-center">Chưa có yêu cầu ứng lương nào.</td></tr>';
             return;
         }
 
+        const isAdmin = currentUser && currentUser.roles && currentUser.roles.includes('ROLE_ADMIN');
+        const currentUsername = currentUser ? currentUser.username : '';
+
         tbody.innerHTML = requests.map(req => {
-            const empName = req.employee ? `<span class="clickable-emp-name" onclick="showEmployeeDetailModal('${req.employee.id}', '${req.requestDate}')">${req.employee.fullName} (${req.employee.id})</span>` : '';
+            currentAdvanceRequests[req.id] = req;
+            const empName = req.employee ? `<span class="clickable-emp-name" onclick="showEmployeeDetailModal('${req.employee.id}', '${req.requestDate}')">${escapeHtml(req.employee.fullName)} (${escapeHtml(req.employee.id)})</span>` : '';
             const dateStr = req.requestDate ? req.requestDate.split('T')[0] : '';
             
             let statusHtml = '';
@@ -1256,13 +1561,34 @@ async function loadAdvanceRequests() {
             else if (req.status === 'REJECTED') statusHtml = '<span class="badge badge-danger">Đã từ chối</span>';
                 
             let actionHtml = '-';
-            if (req.status === 'PENDING' && currentUser && currentUser.roles.includes('ROLE_ADMIN')) {
-                const bName = req.employee && req.employee.bankName ? `'${req.employee.bankName}'` : 'null';
-                const bAcc = req.employee && req.employee.bankAccountNumber ? `'${req.employee.bankAccountNumber}'` : 'null';
-                actionHtml = `
-                    <div style="display: flex; gap: 0.35rem; justify-content: center;">
-                        <button class="action-btn action-btn-primary" onclick="payAdvanceRequest(${req.id}, ${bName}, ${bAcc}, ${req.amount}, '${req.employee ? req.employee.fullName : ''}')">Thanh toán</button>
-                        <button class="action-btn action-btn-danger" onclick="rejectAdvanceRequest(${req.id})">Từ chối</button>
+            if (req.status === 'PENDING') {
+                if (isAdmin) {
+                    const bName = req.employee && req.employee.bankName ? `'${req.employee.bankName}'` : 'null';
+                    const bAcc = req.employee && req.employee.bankAccountNumber ? `'${req.employee.bankAccountNumber}'` : 'null';
+                    actionHtml = `
+                        <div style="display: flex; gap: 0.35rem; justify-content: center; flex-wrap: wrap;">
+                            <button class="action-btn action-btn-primary" onclick="payAdvanceRequest(${req.id}, ${bName}, ${bAcc}, ${req.amount}, '${req.employee ? escapeHtml(req.employee.fullName) : ''}')">Thanh toán</button>
+                            <button class="action-btn action-btn-warning" onclick="openEditAdvanceRequestModal(${req.id})" title="Sửa yêu cầu">Sửa</button>
+                            <button class="action-btn action-btn-danger" onclick="rejectAdvanceRequest(${req.id})">Từ chối</button>
+                        </div>
+                    `;
+                } else if (req.employee && req.employee.id === currentUsername) {
+                    actionHtml = `
+                        <div style="display: flex; gap: 0.35rem; justify-content: center;">
+                            <button type="button" class="action-btn action-btn-warning" onclick="openEditAdvanceRequestModal(${req.id})" title="Sửa yêu cầu ứng lương">Sửa</button>
+                            <button type="button" class="action-btn action-btn-danger" onclick="deleteAdvanceRequest(${req.id})" title="Hủy / Xóa yêu cầu ứng lương">Xóa</button>
+                        </div>
+                    `;
+                }
+            }
+
+            let balanceHtml = '';
+            if (req.status === 'PENDING' && req.currentActualReceived !== null && req.currentActualReceived !== undefined) {
+                const isOverdraft = req.amount > req.currentActualReceived;
+                balanceHtml = `
+                    <div style="font-size: 0.75rem; margin-top: 3px; color: ${isOverdraft ? '#dc2626' : '#059669'}; font-weight: 500;">
+                        Số dư: ${formatMoney(req.currentActualReceived)}
+                        ${isOverdraft ? '<span class="badge badge-danger" style="margin-left: 4px; font-size: 0.68rem;">⚠️ Vượt số dư</span>' : ''}
                     </div>
                 `;
             }
@@ -1271,8 +1597,11 @@ async function loadAdvanceRequests() {
                 <tr>
                     <td style="font-weight: 500;">${dateStr}</td>
                     <td>${empName}</td>
-                    <td class="format-money text-right" style="color: var(--danger); font-weight: 600;">${formatMoney(req.amount)}</td>
-                    <td>${req.reason}</td>
+                    <td class="format-money text-right" style="color: var(--danger); font-weight: 600;">
+                        <div>${formatMoney(req.amount)}</div>
+                        ${balanceHtml}
+                    </td>
+                    <td>${escapeHtml(req.reason || '')}</td>
                     <td class="text-center">${statusHtml}</td>
                     <td class="text-center">${actionHtml}</td>
                 </tr>
@@ -1358,6 +1687,70 @@ window.rejectAdvanceRequest = async function(id) {
         const res = await fetch(`${API_BASE}/advance-requests/${id}/reject`, { method: 'PUT' });
         if (!res.ok) throw new Error(await res.text());
         alert('Đã từ chối yêu cầu ứng lương này!');
+        loadAdvanceRequests();
+    } catch (err) {
+        alert('Lỗi: ' + err.message);
+    }
+};
+
+window.openEditAdvanceRequestModal = function(id) {
+    const req = currentAdvanceRequests[id];
+    if (!req || req.status !== 'PENDING') return;
+
+    document.getElementById('editAdvReqId').value = req.id;
+    document.getElementById('editAdvReqIdDisplay').innerText = `#${req.id}`;
+    document.getElementById('editAdvReqAmount').value = req.amount;
+    document.getElementById('editAdvReqReason').value = req.reason || '';
+
+    const modal = document.getElementById('editAdvanceRequestModal');
+    if (modal) modal.classList.remove('hidden');
+};
+
+window.closeEditAdvanceRequestModal = function() {
+    const modal = document.getElementById('editAdvanceRequestModal');
+    if (modal) modal.classList.add('hidden');
+};
+
+const editAdvReqFormEl = document.getElementById('editAdvanceRequestForm');
+if (editAdvReqFormEl) {
+    editAdvReqFormEl.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const id = document.getElementById('editAdvReqId').value;
+        const amount = parseFloat(document.getElementById('editAdvReqAmount').value);
+        const reason = document.getElementById('editAdvReqReason').value.trim();
+
+        if (!id || isNaN(amount) || amount <= 0 || !reason) {
+            alert('Vui lòng nhập đầy đủ số tiền hợp lệ và lý do!');
+            return;
+        }
+
+        try {
+            const res = await fetch(`${API_BASE}/advance-requests/${id}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ amount, reason })
+            });
+            if (!res.ok) throw new Error(await res.text());
+            alert('✅ Đã cập nhật yêu cầu ứng lương thành công!');
+            closeEditAdvanceRequestModal();
+            loadAdvanceRequests();
+        } catch (err) {
+            alert('Lỗi: ' + err.message);
+        }
+    });
+}
+
+window.deleteAdvanceRequest = async function(id) {
+    const req = currentAdvanceRequests[id];
+    const amountText = req ? formatMoney(req.amount) : '';
+    if (!confirm(`Bạn có chắc chắn muốn hủy / xóa yêu cầu ứng lương #${id} (${amountText}) không?`)) {
+        return;
+    }
+
+    try {
+        const res = await fetch(`${API_BASE}/advance-requests/${id}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error(await res.text());
+        alert('✅ Đã hủy yêu cầu ứng lương thành công!');
         loadAdvanceRequests();
     } catch (err) {
         alert('Lỗi: ' + err.message);
@@ -1457,30 +1850,76 @@ function applyRoleBasedUI(user) {
         }
     });
 
-    // Check if First Login
-    if (user.isFirstLogin === true) {
-        document.getElementById('changePasswordModal').style.display = 'flex';
-        
-        document.getElementById('btnChangePassword').addEventListener('click', async () => {
-            const newPwd = document.getElementById('newPasswordInput').value;
-            if (!newPwd || newPwd.trim().length < 4) {
-                alert('Vui lòng nhập mật khẩu hợp lệ (ít nhất 4 ký tự)');
+    // Hiển thị form tự đổi mật khẩu cho nhân viên (ẩn với admin hệ thống)
+    const selfPwdSection = document.getElementById('selfChangePasswordSection');
+    if (selfPwdSection) {
+        selfPwdSection.style.display = (user.username && user.username !== 'admin') ? 'block' : 'none';
+    }
+
+    const selfPwdForm = document.getElementById('selfChangePasswordForm');
+    if (selfPwdForm && !selfPwdForm.dataset.bound) {
+        selfPwdForm.dataset.bound = 'true';
+        selfPwdForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const currentPassword = document.getElementById('currentPasswordInput').value;
+            const newPassword = document.getElementById('profileNewPasswordInput').value;
+            const confirmPassword = document.getElementById('profileConfirmPasswordInput').value;
+
+            if (!newPassword || newPassword.trim().length < 4) {
+                alert('Mật khẩu mới phải có ít nhất 4 ký tự!');
                 return;
             }
+            if (newPassword !== confirmPassword) {
+                alert('Xác nhận mật khẩu mới không khớp!');
+                return;
+            }
+
             try {
                 const res = await fetch(`${API_BASE}/auth/change-password`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ newPassword: newPwd })
+                    body: JSON.stringify({ currentPassword, newPassword })
                 });
-                if (!res.ok) throw new Error('Không thể đổi mật khẩu');
-                
-                alert('Đổi mật khẩu thành công! Hệ thống đã ghi nhận.');
-                document.getElementById('changePasswordModal').style.display = 'none';
+                const resData = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(resData.message || 'Không thể đổi mật khẩu');
+
+                alert('✅ ' + (resData.message || 'Đổi mật khẩu thành công!'));
+                selfPwdForm.reset();
             } catch (err) {
                 alert('Lỗi: ' + err.message);
             }
         });
+    }
+
+    // Check if First Login
+    if (user.isFirstLogin === true) {
+        document.getElementById('changePasswordModal').style.display = 'flex';
+        
+        const btnFirstPwd = document.getElementById('btnChangePassword');
+        if (btnFirstPwd && !btnFirstPwd.dataset.bound) {
+            btnFirstPwd.dataset.bound = 'true';
+            btnFirstPwd.addEventListener('click', async () => {
+                const newPwd = document.getElementById('newPasswordInput').value;
+                if (!newPwd || newPwd.trim().length < 4) {
+                    alert('Vui lòng nhập mật khẩu hợp lệ (ít nhất 4 ký tự)');
+                    return;
+                }
+                try {
+                    const res = await fetch(`${API_BASE}/auth/change-password`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ newPassword: newPwd })
+                    });
+                    const resData = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(resData.message || 'Không thể đổi mật khẩu');
+                    
+                    alert('Đổi mật khẩu thành công! Hệ thống đã ghi nhận.');
+                    document.getElementById('changePasswordModal').style.display = 'none';
+                } catch (err) {
+                    alert('Lỗi: ' + err.message);
+                }
+            });
+        }
     }
 }
 

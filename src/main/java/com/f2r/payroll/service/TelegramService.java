@@ -51,6 +51,20 @@ public class TelegramService {
     }
 
     public void sendAdvanceRequestNotification(Long requestId, String fullName, String empId, Double amount, String reason) {
+        sendAdvanceRequestNotification(requestId, fullName, empId, amount, reason, null, null, null, 0, 0);
+    }
+
+    public void sendAdvanceRequestNotification(
+            Long requestId,
+            String fullName,
+            String empId,
+            Double amount,
+            String reason,
+            java.math.BigDecimal totalWage,
+            java.math.BigDecimal totalAdvance,
+            java.math.BigDecimal actualReceived,
+            int month,
+            int year) {
         if (chatId == null || chatId.isEmpty() || "REPLACE_ME".equals(chatId)) {
             return;
         }
@@ -58,14 +72,33 @@ public class TelegramService {
         try {
             String url = "https://api.telegram.org/bot" + botToken + "/sendMessage";
 
-            String message = String.format(
+            StringBuilder sb = new StringBuilder();
+            sb.append(String.format(
                 "🚨 <b>YÊU CẦU ỨNG LƯƠNG MỚI</b> 🚨\n\n" +
                 "👤 <b>Nhân viên:</b> %s (<code>%s</code>)\n" +
-                "💰 <b>Số tiền:</b> %,.0f VNĐ\n" +
-                "📝 <b>Lý do:</b> %s\n\n" +
-                "<i>Bấm nút bên dưới hoặc nhắn <b>đã ứng</b> / <b>từ chối</b> để xử lý:</i>",
+                "💰 <b>Số tiền xin ứng:</b> <b>%,.0f VNĐ</b>\n" +
+                "📝 <b>Lý do:</b> %s\n",
                 fullName, empId, amount, reason != null ? reason : "Không có"
-            );
+            ));
+
+            if (actualReceived != null && month > 0 && year > 0) {
+                sb.append("\n━━━━━━━━━━━━━━━━━━━━\n");
+                sb.append(String.format("📊 <b>Bảng lương tháng %d/%d hiện tại:</b>\n", month, year));
+                if (totalWage != null) {
+                    sb.append(String.format("• Tổng lương: <b>%,.0f VNĐ</b>\n", totalWage));
+                }
+                if (totalAdvance != null) {
+                    sb.append(String.format("• Đã tạm ứng: <b>%,.0f VNĐ</b>\n", totalAdvance));
+                }
+                sb.append(String.format("👉 <b>Thực nhận còn lại: <u>%,.0f VNĐ</u></b>\n", actualReceived));
+
+                if (amount != null && java.math.BigDecimal.valueOf(amount).compareTo(actualReceived) > 0) {
+                    sb.append("\n⚠️ <b>CẢNH BÁO: Số tiền xin ứng VƯỢT QUÁ số dư thực nhận hiện tại!</b>\n");
+                }
+            }
+
+            sb.append("\n<i>Bấm nút bên dưới hoặc nhắn <b>đã ứng</b> / <b>từ chối</b> để xử lý:</i>");
+            String message = sb.toString();
 
             Map<String, Object> payload = new HashMap<>();
             payload.put("chat_id", chatId);

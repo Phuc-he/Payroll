@@ -42,4 +42,6 @@ public interface WorkScheduleRepository extends JpaRepository<WorkSchedule, Long
     List<Object[]> findMonthlyScheduleFinancials(
             @Param("startDate") LocalDate startDate,
             @Param("endDate") LocalDate endDate);
+
+    boolean existsByLocationId(Long locationId);
 }

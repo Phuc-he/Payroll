@@ -5,4 +5,7 @@ import java.util.List;
 
 public interface LocationService {
     List<Location> getAllLocations();
+    Location createLocation(String name);
+    Location updateLocation(Long id, String name);
+    void deleteLocation(Long id);
 }

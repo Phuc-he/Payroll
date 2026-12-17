@@ -2,13 +2,13 @@ package com.f2r.payroll.security;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
-import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
-
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.SecurityFilterChain;
 
 @Configuration
 @EnableWebSecurity
@@ -22,13 +22,19 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         http
-            .csrf(AbstractHttpConfigurer::disable) // Disable CSRF for simplicity in this project
+            .csrf(AbstractHttpConfigurer::disable)
             .authorizeHttpRequests(auth -> auth
-                .requestMatchers("/css/**", "/js/**", "/style.css", "/app.js", "/login.html").permitAll()
+                .requestMatchers("/css/**", "/js/**", "/style.css", "/app.js", "/login.html", "/favicon.png", "/manifest.json", "/sw.js").permitAll()
+                // Admin-only endpoints
+                .requestMatchers("/api/payroll/advance-payments/**").hasRole("ADMIN")
+                .requestMatchers("/api/payroll/zalo/**").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.POST, "/api/payroll/work-schedules/**").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.PUT, "/api/payroll/work-schedules/**").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.DELETE, "/api/payroll/work-schedules/**").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.POST, "/api/payroll/locations/**").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.PUT, "/api/payroll/locations/**").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.DELETE, "/api/payroll/locations/**").hasRole("ADMIN")
                 .requestMatchers("/api/payroll/auth/me").authenticated()
-                // You can specify more detailed access control here if needed:
-                // .requestMatchers(HttpMethod.POST, "/api/**").hasRole("ADMIN")
-                // For now, let's just require authentication for everything else
                 .anyRequest().authenticated()
             )
             .formLogin(form -> form
